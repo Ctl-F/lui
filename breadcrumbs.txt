@@ -1,0 +1,11 @@
+- Need to implement sparse set for lui windows so that we can reorder windows after delete
+-+ Figure out why createContext is failing
+ |-- Was failing because window was not flagged as an opengl window
+ |-- Temporary solution implemented to just detect if backend is "opengl" and add that flag
+ |-- More permanent solution will be to implement at the backend level as "getWindowFlags" method
+ |-- that will return any needed flags for the window creation that way we aren't hacking in
+ |-- each new backend directly into the windowCreate method
+- Clean up window creation
+-+ Develop Dispatch module (secondary project) and refactor CommandBuffer into a dispatch rather than
+ |-- using the hacking current dispatch method.
+- Use command buffer for backend integration and clean up window commands and drawCommands into the dispatched command buffer

@@ -1,0 +1,46 @@
+[[ Basic Framework ]]
+[X] Create Window
+[ ] Render Hello Triangle (static buffer)
+[ ] Basic Input
+[ ] Create Multiple Windows
+[ ] Resizable Windows
+[ ] Window Information Polling
+[ ] Lui Context for managing everything
+
+[[ Core Renderer ]]
+[ ] Default Shader
+[ ] Overwrite Shader
+[ ] Command Buffer Interface
+[ ] Create Vertex Buffer/Index Buffer
+[ ] Viewport Setup
+[ ] Scissor Setup
+[ ] Framebuffer Setup
+
+[[ UI Framework ]]
+[ ] Widget Pools
+[ ] Form Trees
+[ ] Form Renderer
+[ ] Input Controller
+[ ] Panel
+[ ] Region
+[ ] Button Widget
+[ ] Label Widget
+[ ] Scroll Bar
+[ ] Text Input
+[ ] Text Area
+[ ] Checkbox
+[ ] Radio
+[ ] Icons
+[ ] Menu Bar
+[ ] Menu Items
+[ ] Tabs
+[ ] Tie Scrollbar to Framebuffer
+[ ] Raw Layout
+[ ] Grid Layout
+[ ] Flow Layout
+[ ] GridBag Layout
+[ ] Form Builder with Reuse
+
+[[ Future ]]
+[ ] Animations
+[ ] Focus Chains
