@@ -19,17 +19,20 @@ pub fn SparseSetExt(comptime DataT: type, comptime KeyT: type, comptime Generati
     return struct {
         const This = @This();
 
-        const FREE_SENTINEL = std.math.maxInt(KeyT);
+        //const FREE_SENTINEL = std.math.minInt(SignedKeyT) + 1;
+        const FREE_SENTINEL: SignedKeyT = -1;
+        const OCCUPIED_TO_FREE_OFFSET: SignedKeyT = @abs(FREE_SENTINEL) + 1;
 
         pub const Key = struct {
             key: KeyT,
             gen: GenerationT,
-        };
 
-        // const FreeNode = union(enum) {
-        //     free: usize,
-        //     occupied: usize,
-        // };
+            pub inline fn live(this: @This(), parent: *This) bool {
+                return (this.key < parent.sparseItems.items.len) and
+                    (this.gen == parent.sparseGenerations.items[this.key]) and
+                    (parent.sparseItems.items[this.key].isOccupied());
+            }
+        };
 
         const Index = struct {
             value: SignedKeyT,
@@ -45,7 +48,7 @@ pub fn SparseSetExt(comptime DataT: type, comptime KeyT: type, comptime Generati
 
             inline fn freeAddr(this: @This()) KeyT {
                 std.debug.assert(!this.isOccupied());
-                return @as(KeyT, @bitCast(-this.value - 1));
+                return @as(KeyT, @bitCast(-this.value - OCCUPIED_TO_FREE_OFFSET));
             }
 
             inline fn makeOccupied(value: KeyT) @This() {
@@ -56,7 +59,7 @@ pub fn SparseSetExt(comptime DataT: type, comptime KeyT: type, comptime Generati
 
             inline fn makeFree(value: KeyT) @This() {
                 return .{
-                    .value = -@as(SignedKeyT, @bitCast(value)) - 1,
+                    .value = -@as(SignedKeyT, @bitCast(value)) - OCCUPIED_TO_FREE_OFFSET,
                 };
             }
         };
@@ -65,7 +68,7 @@ pub fn SparseSetExt(comptime DataT: type, comptime KeyT: type, comptime Generati
         backMap: std.ArrayList(usize),
         sparseItems: std.ArrayList(Index),
         sparseGenerations: std.ArrayList(GenerationT),
-        freeHead: KeyT,
+        freeHead: Index,
         allocator: std.mem.Allocator,
 
         pub fn init(allocator: std.mem.Allocator) This {
@@ -74,7 +77,30 @@ pub fn SparseSetExt(comptime DataT: type, comptime KeyT: type, comptime Generati
                 .backMap = std.ArrayList(usize).empty,
                 .sparseItems = std.ArrayList(Index).empty,
                 .sparseGenerations = std.ArrayList(GenerationT).empty,
-                .freeHead = FREE_SENTINEL,
+                .freeHead = .{ .value = FREE_SENTINEL },
+                .allocator = allocator,
+            };
+        }
+
+        pub fn initCapacity(allocator: std.mem.Allocator, capacity: usize) !This {
+            var denseItems = try std.ArrayList(DataT).initCapacity(allocator, capacity);
+            errdefer denseItems.deinit(allocator);
+
+            var backMap = try std.ArrayList(usize).initCapacity(allocator, capacity);
+            errdefer backMap.deinit(allocator);
+
+            var sparseItems = try std.ArrayList(Index).initCapacity(allocator, capacity);
+            errdefer sparseItems.deinit(allocator);
+
+            const sparseGenerations = try std.ArrayList(GenerationT).initCapacity(allocator, capacity);
+            errdefer sparseGenerations.deinit(allocator);
+
+            return .{
+                .denseItems = denseItems,
+                .backMap = backMap,
+                .sparseGenerations = sparseGenerations,
+                .sparseItems = sparseItems,
+                .freeHead = .{ .value = FREE_SENTINEL },
                 .allocator = allocator,
             };
         }
@@ -94,6 +120,17 @@ pub fn SparseSetExt(comptime DataT: type, comptime KeyT: type, comptime Generati
             return this.denseItems.items.len;
         }
 
+        pub fn hasCapacity(this: *This) bool {
+            // existing slot is free
+            if (this.freeHead.value != FREE_SENTINEL) return true;
+
+            // capacity is not full
+            if (this.backMap.unusedCapacitySlice().len > 0) return true;
+
+            // cannot add without resizing
+            return false;
+        }
+
         pub fn append(this: *This, item: DataT) !Key {
             const denseIndex = this.denseItems.items.len;
             try this.denseItems.append(this.allocator, item);
@@ -102,12 +139,19 @@ pub fn SparseSetExt(comptime DataT: type, comptime KeyT: type, comptime Generati
             try this.backMap.append(this.allocator, 0);
             errdefer _ = this.backMap.pop();
 
-            const sparseKey = if (this.freeHead != FREE_SENTINEL) EXISTING_SLOT: {
-                switch (this.sparseItems.items[this.freeHead].isOccupied()) {
+            const sparseKey = if (this.freeHead.value != FREE_SENTINEL) EXISTING_SLOT: {
+                switch (this.sparseItems.items[this.freeHead.freeAddr()].isOccupied()) {
                     false => {
-                        const nextIndex = this.sparseItems.items[this.freeHead].freeAddr();
-                        const free = this.freeHead;
-                        this.freeHead = nextIndex;
+                        // free head points to next free slot
+                        const free = this.freeHead.freeAddr();
+
+                        // the following free slot is pointed to by the slot pointed to by free head
+                        const nextIndex = this.sparseItems.items[free].freeAddr();
+
+                        // we now want free head to point to the "next" free slot
+                        this.freeHead = Index.makeFree(nextIndex);
+
+                        // and return the slot free head used to point to
                         break :EXISTING_SLOT free;
                     },
                     true => unreachable, // same as debug assert
@@ -141,20 +185,15 @@ pub fn SparseSetExt(comptime DataT: type, comptime KeyT: type, comptime Generati
             const denseKey = this.sparseItems.items[key.key];
             std.debug.assert(denseKey.isOccupied());
 
+            std.debug.assert(key.gen == this.sparseGenerations.items[key.key]);
+
             const denseIndex = denseKey.occupiedAddr();
             std.debug.assert(denseIndex < this.denseItems.items.len);
 
             // if it's the last item then we just pop, no need to swap
             if (denseIndex == this.denseItems.items.len - 1) {
-                // I'm confused in this block (all the way to the return)
-                // TODO: come back and rethink this
-                // if (this.freeHead != FREE_SENTINEL) {
-                //     this.sparseItems.items[key.key] = Index.makeFree(this.freeHead);
-                //     this.freeHead = key.key;
-                // }
-
-                this.sparseItems.items[key.key] = Index.makeFree(this.freeHead);
-                this.freeHead = key.key;
+                this.sparseItems.items[key.key] = this.freeHead;
+                this.freeHead = Index.makeFree(key.key);
 
                 _ = this.denseItems.pop();
                 _ = this.backMap.pop();
@@ -193,8 +232,8 @@ pub fn SparseSetExt(comptime DataT: type, comptime KeyT: type, comptime Generati
 
             this.sparseItems.items[liveSparseIndex] = removedDenseIndex;
             // TODO: Fix this, this needs to update FreeHead and not use null
-            this.sparseItems.items[removedSparseIndex] = Index.makeFree(this.freeHead);
-            this.freeHead = removedSparseIndex;
+            this.sparseItems.items[removedSparseIndex] = this.freeHead;
+            this.freeHead = Index.makeFree(removedSparseIndex);
             // generations doesn't get reset so that we can validate existing references
 
             _ = this.denseItems.pop();

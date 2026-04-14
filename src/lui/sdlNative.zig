@@ -27,6 +27,13 @@ pub inline fn destroyWindow(window: Window) void {
     sdl.SDL_DestroyWindow(window);
 }
 
+pub inline fn getWindowFromID(id: u32) Window {
+    return sdl.SDL_GetWindowFromID(id);
+}
+pub inline fn getWindowFromEvent(event: [*c]const Event) Window {
+    return sdl.SDL_GetWindowFromEvent(event);
+}
+
 pub inline fn pollEvent(event: *Event) bool {
     return sdl.SDL_PollEvent(event);
 }
@@ -204,3 +211,7 @@ pub const GLBuffers = struct {
     pub const Depth = glad.GL_DEPTH_BUFFER_BIT;
     pub const Both = glad.GL_COLOR_BUFFER_BIT | glad.GL_DEPTH_BUFFER_BIT;
 };
+
+pub inline fn glViewport(x: i32, y: i32, width: i32, height: i32) void {
+    glad.glViewport(x, y, width, height);
+}

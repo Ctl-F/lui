@@ -7,8 +7,9 @@ const Lui = @This();
 backend: BackendInfo,
 initializedBackend: bool,
 params: NativeInitParams,
-windowBuffer: []WindowContext,
-windows: []WindowContext,
+windows: sparseSet.SparseSet(WindowContext),
+// windowBuffer: []WindowContext,
+// windows: []WindowContext,
 
 pub fn Color(comptime channels: enum { RGB, RGBA }, comptime backing: enum { int8, int32, float32 }) type {
     const lowerType = switch (backing) {
@@ -92,7 +93,7 @@ pub const WindowContext = struct {
     context: sdl.Context,
 };
 
-pub const WindowHandle = usize;
+pub const WindowHandle = sparseSet.SparseSet(WindowContext).Key;
 
 pub const NativeInitParams = struct {
     maxWindowCount: Limit,
@@ -117,16 +118,15 @@ pub fn init(params: NativeInitParams) ContextError!Lui {
     errdefer sdl.quit();
 
     const num: usize = if (params.maxWindowCount == .None) 1 else @intFromEnum(params.maxWindowCount);
-    const windowPool = params.allocator.alloc(WindowContext, num) catch return error.AllocationError;
+    var windowPool = sparseSet.SparseSet(WindowContext).initCapacity(params.allocator, num) catch return error.AllocationError;
 
-    errdefer params.allocator.free(windowPool);
+    errdefer windowPool.deinit();
 
     return Lui{
         .backend = params.backend,
         .params = params,
-        .windowBuffer = windowPool,
         .initializedBackend = false,
-        .windows = &.{},
+        .windows = windowPool,
     };
 }
 
@@ -143,38 +143,51 @@ pub const WindowCreateInfo = struct {
     flags: u64,
 };
 
-fn resizeWindowBuffer(this: *Lui) !void {
-    std.debug.assert(this.params.maxWindowCount == .None);
+// fn resizeWindowBuffer(this: *Lui) !void {
+//     std.debug.assert(this.params.maxWindowCount == .None);
 
-    const buffer = this.params.allocator.alloc(WindowContext, this.windowBuffer.len * 2) catch return error.AllocationError;
-    errdefer this.params.allocator.free(buffer);
+//     const buffer = this.params.allocator.alloc(WindowContext, this.windowBuffer.len * 2) catch return error.AllocationError;
+//     errdefer this.params.allocator.free(buffer);
 
-    @memcpy(buffer[0..this.windowBuffer.len], this.windowBuffer);
+//     @memcpy(buffer[0..this.windowBuffer.len], this.windowBuffer);
 
-    this.params.allocator.free(this.windowBuffer);
-    this.windowBuffer = buffer;
-}
+//     this.params.allocator.free(this.windowBuffer);
+//     this.windowBuffer = buffer;
+// }
 
-fn findNewWindowSlot(this: *Lui) ?WindowHandle {
-    const next = this.windows.len;
+// fn findNewWindowSlot(this: *Lui) ?WindowHandle {
+//     const next = this.windows.len;
 
-    if (next >= this.windowBuffer.len) {
-        if (this.params.maxWindowCount == .None) {
-            this.resizeWindowBuffer() catch return null;
+//     if (next >= this.windowBuffer.len) {
+//         if (this.params.maxWindowCount == .None) {
+//             this.resizeWindowBuffer() catch return null;
 
-            return this.findNewWindowSlot();
-        } else {
-            return null;
-        }
-    }
+//             return this.findNewWindowSlot();
+//         } else {
+//             return null;
+//         }
+//     }
 
-    this.windows = this.windowBuffer[0 .. next + 1];
-    return next;
-}
+//     this.windows = this.windowBuffer[0 .. next + 1];
+//     return next;
+// }
+
+pub const WindowFlags = struct {
+    pub const Resizable = sdl.sdl.SDL_WINDOW_RESIZABLE;
+};
 
 pub fn createWindow(this: *Lui, info: WindowCreateInfo) !WindowHandle {
-    const slot = this.findNewWindowSlot();
-    if (slot == null) return error.WindowCreate;
+    // const slot = this.findNewWindowSlot();
+    // if (slot == null) return error.WindowCreate;
+
+    if (this.params.maxWindowCount != .None) {
+        // if the window limit is not None then we have
+        // will have a pre-allocated capacity (see init function)
+        // and we just need to check if there's enough capacity for one more window
+        if (!this.windows.hasCapacity()) {
+            return error.WindowCreate;
+        }
+    } // if the window limit is none then we rely on reallocation and don't check capacity
 
     if (!this.initializedBackend) {
         try initBackend(this.params.backend);
@@ -196,12 +209,16 @@ pub fn createWindow(this: *Lui, info: WindowCreateInfo) !WindowHandle {
     try sdl.makeCurrent(win, context);
     try sdl.gladInit();
 
-    this.windows[slot.?] = .{
+    // because the first thing we do in this function is to ensure capacity
+    // the only way this fails is if
+    // * resizing is allowed and allocation failure occurred
+    //
+    const key = this.windows.append(.{
         .window = win,
         .context = context,
-    };
+    }) catch return error.WindowCreate;
 
-    return slot.?;
+    return key;
 }
 
 fn initBackend(backendInfo: BackendInfo) !void {
@@ -231,6 +248,36 @@ pub fn beginWindow(this: *Lui, handle: WindowHandle) void {
     };
 }
 
+pub fn updateWindowViewport(this: *Lui, handle: WindowHandle, width: i32, height: i32) void {
+    this.beginWindow(handle);
+
+    sdl.glViewport(0, 0, width, height);
+}
+
+pub fn destroyWindow(this: *Lui, handle: WindowHandle) void {
+    const windowContext = this.getWindow(handle);
+
+    sdl.destroyContext(windowContext.context);
+    sdl.destroyWindow(windowContext.window);
+
+    this.windows.erase(handle);
+}
+
+pub fn getWindowHandleFromExternID(this: *Lui, id: u32) ?WindowHandle {
+    const windowPtr = sdl.getWindowFromID(id);
+    for (this.windows.allItems(), 0..) |item, denseIDX| {
+        if (item.window != null and item.window == windowPtr) {
+            return WindowHandle{
+                .key = this.windows.backMap.items[denseIDX],
+                .gen = this.windows.sparseGenerations.items[
+                    this.windows.backMap.items[denseIDX]
+                ],
+            };
+        }
+    }
+    return null;
+}
+
 pub fn clearWindow(this: *Lui, color: ColorRGBA) void {
     _ = this;
 
@@ -244,7 +291,7 @@ pub fn presentWindow(this: *Lui, handle: WindowHandle) void {
 }
 
 pub fn getWindow(this: *Lui, handle: WindowHandle) WindowContext {
-    return this.windows[handle];
+    return if (this.windows.get(handle)) |ctx| ctx.* else unreachable;
 }
 
 test {
